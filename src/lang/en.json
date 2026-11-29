@@ -4,6 +4,41 @@
       "blocked": "Nevela's Automation Suite is incompatible with the legacy module(s) {legacyList}. These modules are no longer supported. Disable them to use Nevela's Automation Suite. (The legacy migration tool remains available.)"
     },
     "spellbookPreparation": {
+      "removal": {
+        "rowSpell": "Remove spell: {name}",
+        "rowInscription": "Remove inscription: {name}",
+        "useOriginalRow": "Use Remove on the original spell’s row.",
+        "title": "Remove {name}?",
+        "detail": "This removes the spell and its inscriptions from this book when you click Prepare spells. Also delete the original spell from the actor sheet?",
+        "bookOnly": "Remove from book only",
+        "cancel": "Cancel",
+        "alsoSheet": "Remove from book and actor sheet",
+        "restore": "Restore removed spells from sheet",
+        "sourceChanged": "The actor spell has changed. Discard changes and select it again before deleting it."
+      },
+      "capacity": {
+        "blocked": "To save while over capacity, only reduce existing preparations.",
+        "ready": "Ready to save reductions.",
+        "excess": "{level} ({pool}): {excess} over.",
+        "saved": "Reductions saved.",
+        "savedOver": "Saved preparation is over capacity."
+      },
+      "reimport": {
+        "review": "Review possible replacements",
+        "missingEntry": "Missing spellbook entry",
+        "choose": "Choose an entry",
+        "reconnect": "Use this spell",
+        "separate": "Import as separate spell",
+        "reconnected": "Spellbook entry updated.",
+        "usedExact": "Spellbook updated to use {names}.",
+        "autoFailed": "Open the spellbook to review the possible replacement.",
+        "changed": "These spells have changed. Review the current entries and try again."
+      },
+      "variantsOnly": {
+        "selectFeat": "Choose a metamagic feat for the new variant.",
+        "instructions": "Prepare ordinary spells on the actor sheet. Use a spell’s quill here to create a metamagic variant, choose its count, then prepare it.",
+        "transfer": "Apply preparation to move this book’s ordinary casting copies back to their original spells with their remaining uses."
+      },
       "title": "Prepare {book}",
       "actions": {
         "apply": "Apply",
@@ -1780,7 +1815,6 @@
     "spellbookUI": {
       "m66e5563d": "{name}: spent preparations cannot be replaced before resting.",
       "mfe0f6f93": "Domain slots: {domain}. Regular slots: {regular}.",
-      "md6cb2353": "Remove inscription",
       "m836d7f8f": "Preparation limit unknown",
       "m2f30a569": "Spells copied from sheet.",
       "mf1f9661a": "Add spells to the sheet, then copy them here.",
@@ -1935,7 +1969,6 @@
       "m6ed49ab3": "Your known spells have changed. Reopen the spellbook before preparing spells.",
       "m563990bd": "Your prepared spells have changed. Reopen the spellbook before preparing spells.",
       "me2583e19": "A spell is missing from your preparation. Reopen the spellbook before preparing spells.",
-      "m94358a3e": "Choose the original spell under Manage this spellbook to remove it.",
       "m16f27a7a": "Turn on Use NAS for this spellbook and save its options before preparing spells.",
       "m813c6dea": "This preparation belongs to a different actor or spellbook.",
       "m25533a77": "The spellbook changed. Reopen it before preparing spells.",
@@ -1968,8 +2001,6 @@
       "m32d6519": "Actor sheet",
       "m8fdc01a8": "Page motion",
       "m6fc9245": "Manage this spellbook",
-      "mf0de6306": "Selected spell",
-      "m9d336328": "Remove from spellbook",
       "m7b9589e2": "Management & rest",
       "mc7ce375c": "Use NAS for this spellbook",
       "m4fd4ebf3": "After resting",

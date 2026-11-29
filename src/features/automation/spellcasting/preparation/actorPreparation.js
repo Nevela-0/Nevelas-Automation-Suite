@@ -1,24 +1,31 @@
 import { clonePlainData } from "../../../../common/foundryCompat.js";
-import { spellbookText as t } from "./i18n.js";
+import { localizePreparation, spellbookText as t } from "./i18n.js";
 import { getEligibleSpellbookIds } from "./eligibility.js";
 import {
-  countMissingKnownSpellImports,
+  getKnownSpellImportPlan,
+  getCurrentSpellItemsForBook,
   getKnownSpells,
+  getKnownSpellbook,
+  getVariantSources,
+  rememberVariantSources,
   importMissingKnownSpells,
   initializeKnownSpellbook,
   isKnownSpellbookInitialized,
-  removeKnownSpell
+  removeKnownSpell,
+  restoreExcludedSources
 } from "./knownSpells.js";
 import {
   addPreparedSpellVariant,
-  getGeneratedPreparedSpellItemsForEntry,
+  getCastingItemsForPreparation,
   getGeneratedPreparedCount,
+  isRegularBasePreparation,
   getSpentPreparationCount,
   getPreparedEntriesForKnownSpells,
   getSourceItemForKnownSpell,
   isSpellbookPreparedItemsManaged,
   removePreparedSpellVariant,
   removePreparedSpellVariantsForKnown,
+  reducePreparationItems,
   syncGeneratedPreparedSpellItems,
   updatePreparedSpellVariant
 } from "./preparedItems.js";
@@ -31,11 +38,13 @@ import {
 import { allocatePreparationCopies, canUseRegularPreparationSlots, getSpellbookLevelPreparationCaps } from "./slotAvailability.js";
 import { completeSpellbookPreparation, isSpellbookPreparationPending } from "./flags.js";
 import { getSpellbookPreferences, isSpellbookManagementEnabled } from "./preferences.js";
-import { isSpellbookPreparationFullModeEnabled } from "./settings.js";
+import { isSpellbookPreparedVariantSupportEnabled, isVariantsOnlyMode } from "./settings.js";
+
 
 const id = (value) => `${value ?? ""}`.trim();
 const spellbook = (actor, bookId) => actor?.system?.attributes?.spells?.spellbooks?.[bookId];
 const integer = (value) => Math.max(0, Math.trunc(Number(value) || 0));
+const sourcesForBook = (actor, bookId) => isVariantsOnlyMode() ? getVariantSources(actor, bookId) : getKnownSpells(actor, bookId);
 const levelLabel = (level) => globalThis.pf1?.config?.spellLevels?.[level]
   ?? (level === 0 ? t("Cantrips") : t("Level {level}", {level}));
 
@@ -65,10 +74,11 @@ function makeSpell(actor, bookId, known, entry, mode, managed) {
   const selections = isVariant ? normalizeMetamagicSelections(entry.metamagic, { originalLevel, sourceItem: source }) : [];
   const level = isVariant ? calculatePreparedSlotLevel(originalLevel, selections) : originalLevel;
   const atWill = source.system?.atWill === true;
-  const preparations = managed ? getGeneratedPreparedSpellItemsForEntry(actor, bookId, entry)
-    : !isVariant && live ? [live] : [];
-  const prepared = !live || atWill ? 0 : preparations.reduce((sum, item) =>
+  const preparations = getCastingItemsForPreparation(actor, bookId, entry, live, managed);
+  const legacyBase = !isVariant && preparations.find(item => item !== live && !isRegularBasePreparation(item));
+  const total = !live || atWill ? 0 : preparations.reduce((sum, item) =>
     sum + (managed ? getGeneratedPreparedCount(item, mode) : preparationCount(item, mode)), 0);
+  const prepared = mode === "hybrid" ? Math.min(total, 1) : total;
   const domain = source.isDomain === true || source.system?.domain === true;
   const regularEligible = domain && canUseRegularPreparationSlots(spellbook(actor, bookId), source);
   const schoolKey = source.system?.school ?? known.school ?? "";
@@ -99,6 +109,9 @@ function makeSpell(actor, bookId, known, entry, mode, managed) {
     atWill,
     missing: !live,
     isVariant,
+    legacyBaseId: legacyBase?.id,
+    nativeDomainCount: domain && !isVariant ? Math.min(prepared, preparations.filter(item => !isRegularBasePreparation(item))
+      .reduce((sum, item) => sum + preparationCount(item, mode), 0)) : 0,
     suffix: entry.suffix ?? "",
     metamagic: getMetamagicSummary(selections),
     metamagicSelections: selections,
@@ -107,7 +120,7 @@ function makeSpell(actor, bookId, known, entry, mode, managed) {
 }
 
 export function rebuildActorDraftSpell(actor, bookId, spell, entry) {
-  const known = getKnownSpells(actor, bookId).find(candidate => candidate.id === spell.knownSpellId);
+  const known = sourcesForBook(actor, bookId).find(candidate => candidate.id === spell.knownSpellId);
   if (!known) return null;
   const book = spellbook(actor, bookId);
   return makeSpell(actor, bookId, known, entry, book?.spellPreparationMode, isSpellbookPreparedItemsManaged(actor, bookId));
@@ -116,6 +129,7 @@ export function rebuildActorDraftSpell(actor, bookId, spell, entry) {
 function metadataSnapshot(actor, bookId, known, entries) {
   return JSON.stringify({
     mode: spellbook(actor, bookId)?.spellPreparationMode,
+    variantsOnly: isVariantsOnlyMode(),
     preferences: getSpellbookPreferences(actor, bookId),
     known: known.map((entry) => ({ id: entry.id, sourceItemId: entry.sourceItemId, level: entry.level })),
     entries,
@@ -138,12 +152,26 @@ export function loadActorSpellbook(actor, bookId, { draft } = {}) {
   const normalizedBookId = id(bookId);
   const book = requireBook(actor, normalizedBookId);
   const mode = book.spellPreparationMode;
-  const initialized = isKnownSpellbookInitialized(actor, normalizedBookId);
-  const known = initialized ? getKnownSpells(actor, normalizedBookId) : [];
+  const variantsOnly = isVariantsOnlyMode();
+  const initialized = variantsOnly || isKnownSpellbookInitialized(actor, normalizedBookId);
+  const known = initialized ? sourcesForBook(actor, normalizedBookId) : [];
+  const imports = getKnownSpellImportPlan(actor, normalizedBookId, initialized && !variantsOnly ? known : undefined);
   const entries = getPreparedEntriesForKnownSpells(actor, normalizedBookId, known);
   const knownById = new Map(known.map((entry) => [entry.id, entry]));
+  const catalogued = new Set(known.map(entry => entry.sourceItemId));
+  const reservations = new Map();
+  if (!variantsOnly) for (const item of getCurrentSpellItemsForBook(actor, normalizedBookId)) {
+    if (catalogued.has(item.id) || item.system.atWill) continue;
+    const level = item.system.level;
+    const used = reservations.get(level) ?? { normalReserved: 0, domainReserved: 0 };
+    const pool = item.isDomain || item.system.domain ? "domainReserved" : "normalReserved";
+    used[pool] += preparationCount(item, mode) * Math.max(0, Number(item.slotCost ?? item.system.slotCost ?? 1));
+    reservations.set(level, used);
+  }
   const managed = isSpellbookPreparedItemsManaged(actor, normalizedBookId);
-  const spells = entries.map((entry) => makeSpell(actor, normalizedBookId, knownById.get(entry.knownSpellId), entry, mode, managed));
+  const allSpells = entries.map((entry) => makeSpell(actor, normalizedBookId, knownById.get(entry.knownSpellId), entry, mode, managed));
+  const excluded = new Set(variantsOnly ? getKnownSpellbook(actor, bookId)?.excludedSourceIds : []);
+  const spells = excluded.size ? allSpells.filter(spell => !excluded.has(spell.sourceItemId)) : allSpells;
   if (draft) for (const spell of spells) {
     const value = Number(draftValue(draft, spell));
     spell.prepared = mode === "hybrid" ? (value > 0 ? 1 : 0) : integer(value);
@@ -160,36 +188,54 @@ export function loadActorSpellbook(actor, bookId, { draft } = {}) {
     castingMode: mode === "hybrid" ? t("Arcanist") : t("Prepared"),
     mode,
     initialized,
+    variantsOnly,
+    needsNativeTransfer: variantsOnly && allSpells.some(spell => spell.legacyBaseId),
+    nativePreparations: variantsOnly ? allSpells.filter(spell => !spell.isVariant) : [],
+    excludedSourceCount: allSpells.filter(spell => !spell.isVariant && excluded.has(spell.sourceItemId)).length,
     knownSpellCount: known.length,
     managed,
     preferences: getSpellbookPreferences(actor, normalizedBookId),
-    pending: isSpellbookPreparationPending(actor, normalizedBookId),
-    importableSpellCount: countMissingKnownSpellImports(actor, normalizedBookId),
+    pending: !variantsOnly && isSpellbookPreparationPending(actor, normalizedBookId),
+    importableSpellCount: variantsOnly ? 0 : imports.additions.length,
+    reimportChoices: imports.review.map(({ item, existing, candidates }) => ({
+      itemId: item.id, name: item.name, alreadyImported: Boolean(existing),
+      candidates: candidates.map(entry => ({ id: entry.id, name: entry.name, sourceItemId: entry.sourceItemId }))
+    })),
     levels: Array.from({ length: 10 }, (_, level) => {
       const caps = getSpellbookLevelPreparationCaps(book, level);
-      return { level, label: levelLabel(level), normalCap: caps.normal, domainCap: caps.domain,
+      return { level, label: levelLabel(level), normalCap: caps.normal, domainCap: caps.domain, ...reservations.get(level),
         normalAvailability: caps.normalAvailability, domainAvailability: caps.domainAvailability };
     }),
     spells,
     metadataSnapshot: metadataSnapshot(actor, normalizedBookId, known, entries),
     removedEntryIds: [],
-    removedKnownSpellIds: []
+    removedKnownSpellIds: [],
+    sourceDeletions: {}
   };
 }
 
-export function getActorPreparationValidation(fixture, draft) {
+export const draftMetadata = fixture => JSON.stringify({
+  entries: (fixture.spells ?? []).map(spell => ({ id: spell.id, entry: spell.preparedEntry })).sort((a, b) => a.id.localeCompare(b.id)),
+  removedEntries: [...(fixture.removedEntryIds ?? [])].sort(), removedKnown: [...(fixture.removedKnownSpellIds ?? [])].sort(),
+  sourceDeletions: Object.entries(fixture.sourceDeletions ?? {}).sort()
+});
+
+export function getActorPreparationValidation(fixture, draft, baseline) {
   const errors = [...(fixture.refreshConflicts ?? [])];
   if (fixture.unavailableReason) errors.unshift(fixture.unavailableReason);
   if (!fixture.initialized) errors.push(t("Choose Copy spells from sheet or Start empty on the inside cover before preparing spells."));
-  const levels = (fixture.levels ?? []).map((level) => ({ ...level, normalUsed: 0, domainUsed: 0, overLimit: false }));
+  const levels = (fixture.levels ?? []).map((level) => ({ ...level, normalUsed: level.normalReserved ?? 0, domainUsed: level.domainReserved ?? 0, overLimit: false }));
   const byLevel = new Map(levels.map((level) => [level.level, level]));
   const counts = new Map();
   const domainCopies = new Map();
-
+  let unavailablePoolErrors = 0;
   const spells = fixture.spells ?? [];
-  for (const spell of [...spells.filter(s => !s.regularEligible), ...spells.filter(s => s.regularEligible)]) {
+  const fixed = fixture.variantsOnly ? fixture.nativePreparations ?? spells.filter(s => !s.isVariant) : [];
+  const editable = spells.filter(s => !fixture.variantsOnly || s.isVariant);
+  for (const spell of [...fixed, ...editable.filter(s => !s.regularEligible), ...editable.filter(s => s.regularEligible)]) {
     if (counts.has(spell.id)) errors.push(t("Duplicate prepared entry: {id}.", {id: spell.id}));
-    const raw = Number(draftValue(draft, spell));
+    const native = fixture.variantsOnly && !spell.isVariant;
+    const raw = Number(native ? spell.prepared : draftValue(draft, spell));
     if (!Number.isFinite(raw) || raw < 0 || !Number.isInteger(raw)) errors.push(t("{name}: preparation must be a non-negative whole number.", {name: spell.name}));
     const count = fixture.mode === "hybrid" ? (raw > 0 ? 1 : 0) : integer(raw);
     counts.set(spell.id, count);
@@ -209,31 +255,57 @@ export function getActorPreparationValidation(fixture, draft) {
         const warning = availability?.reason === "lowAbilityScore" ? t("Casting ability too low")
           : spell.domain ? t("No domain capacity") : t("Level unavailable");
         errors.push(`${spell.name}: ${warning}.`);
+        if (cap === 0 && spell.slotCost > 0) unavailablePoolErrors++;
       }
     }
     if (level && !spell.missing && !spell.atWill) {
-      domainCopies.set(spell.id, allocatePreparationCopies(level, spell, count));
+      if (native) {
+        const special = spell.nativeDomainCount;
+        domainCopies.set(spell.id, special);
+        level.domainUsed += special * spell.slotCost;
+        level.normalUsed += (count - special) * spell.slotCost;
+      } else domainCopies.set(spell.id, allocatePreparationCopies(level, spell, count));
     }
   }
+  const entryErrors = [...errors];
+  const overages = [];
   for (const level of levels) {
     for (const pool of ["normal", "domain"]) {
       const cap = level[`${pool}Cap`];
       if (cap !== null && level[`${pool}Used`] > cap) {
         level.overLimit = true;
+        overages.push({ level: level.level, label: level.label, pool, excess: level[`${pool}Used`] - cap });
         errors.push(t("{level}: {pool} preparation exceeds {cap} slots.", {level: level.label, pool: t(pool), cap}));
       }
     }
   }
-  return { valid: errors.length === 0, overLimit: levels.some((level) => level.overLimit), errors,
+  let canSaveReductions = false;
+  if (overages.length && baseline && entryErrors.length === unavailablePoolErrors
+    && spells.every(spell => counts.get(spell.id) <= baseline.savedCounts.get(spell.id))
+    && spells.some(spell => counts.get(spell.id) < baseline.savedCounts.get(spell.id))
+    && draftMetadata(fixture) === baseline.savedMetadata) {
+    const saved = getActorPreparationValidation(fixture, baseline.savedCounts);
+    canSaveReductions = overages.every(({ level, pool, excess }) => saved.overages.some(old =>
+      old.level === level && old.pool === pool && old.excess >= excess));
+  }
+  return { valid: errors.length === 0, overLimit: overages.length > 0, errors, entryErrors, overages, canSaveReductions,
     levels, counts, domainCopies, totals: new Map(levels.map((level) => [level.level, { normal: level.normalUsed, domain: level.domainUsed }])) };
 }
 
 function stagedFixture(actor, bookId, fixture, fresh) {
-  const known = getKnownSpells(actor, bookId);
+  const known = sourcesForBook(actor, bookId);
   const knownById = new Map(known.map((entry) => [entry.id, entry]));
   const current = new Map(fresh.spells.map((spell) => [spell.id, spell]));
   const removedKnown = new Set(fixture.removedKnownSpellIds ?? []);
   const removedEntries = new Set(fixture.removedEntryIds ?? []);
+  const sourceDeletions = fixture.sourceDeletions ?? {};
+  for (const [knownId, itemId] of Object.entries(sourceDeletions)) {
+    const source = getSourceItemForKnownSpell(actor, bookId, knownById.get(knownId));
+    if (fresh.variantsOnly || !removedKnown.has(knownId) || !source || source.id !== itemId
+      || known.some(other => other.id !== knownId && other.sourceItemId === itemId)) {
+      throw new Error(localizePreparation("removal.sourceChanged", "The actor spell has changed. Discard changes and select it again before deleting it."));
+    }
+  }
   for (const knownId of removedKnown) if (!knownById.has(knownId)) throw new Error(t("Your known spells have changed. Reopen the spellbook before preparing spells."));
   const spells = (fixture.spells ?? []).filter((spell) => !removedKnown.has(spell.knownSpellId) && !removedEntries.has(spell.id)).map((spell) => {
     const entry = clonePlainData(spell.preparedEntry);
@@ -245,7 +317,10 @@ function stagedFixture(actor, bookId, fixture, fresh) {
       throw new Error(t("Your prepared spells have changed. Reopen the spellbook before preparing spells."));
     }
     const staged = makeSpell(actor, bookId, knownSpell, entry, fresh.mode, fresh.managed);
-    staged.prepared = spell.prepared;
+    if (!fresh.variantsOnly || staged.isVariant) staged.prepared = spell.prepared;
+    if (fresh.variantsOnly && staged.isVariant && !existing && !staged.metamagicSelections.length) {
+      throw new Error(game.i18n.localize("NAS.spellbookPreparation.variantsOnly.selectFeat"));
+    }
     if (staged.isVariant && JSON.stringify(existing?.preparedEntry?.metamagic ?? []) !== JSON.stringify(staged.metamagicSelections)) {
       const source = getSourceItemForKnownSpell(actor, bookId, knownSpell);
       const choices = getPreparedMetamagicChoices(actor, source, staged.preparedEntry);
@@ -259,7 +334,8 @@ function stagedFixture(actor, bookId, fixture, fresh) {
   const included = new Map(spells.map((spell) => [spell.id, spell]));
   for (const spell of fresh.spells) {
     const replacement = included.get(spell.id);
-    if (spell.spent && (!replacement || replacement.level !== spell.level
+    const retainedNative = fresh.variantsOnly && !spell.isVariant && removedKnown.has(spell.knownSpellId);
+    if (spell.spent && !retainedNative && (!replacement || replacement.level !== spell.level
       || JSON.stringify(replacement.metamagicSelections) !== JSON.stringify(spell.metamagicSelections))) {
       throw new Error(t("{name}: spent preparations cannot be replaced before resting.", {name: spell.name}));
     }
@@ -267,16 +343,16 @@ function stagedFixture(actor, bookId, fixture, fresh) {
       throw new Error(t("A spell is missing from your preparation. Reopen the spellbook before preparing spells."));
     }
     if (removedEntries.has(spell.id) && !spell.isVariant && !removedKnown.has(spell.knownSpellId)) {
-      throw new Error(t("Choose the original spell under Manage this spellbook to remove it."));
+      throw new Error(localizePreparation("removal.useOriginalRow", "Use Remove on the original spell’s row."));
     }
   }
-  return { ...fresh, spells, removedEntryIds: [...removedEntries], removedKnownSpellIds: [...removedKnown] };
+  return { ...fresh, spells, sourceDeletions, removedEntryIds: [...removedEntries], removedKnownSpellIds: [...removedKnown] };
 }
 
 export async function applyActorPreparation(actor, bookId, fixture, draft) {
   const normalizedBookId = id(bookId);
   requireBook(actor, normalizedBookId, { writable: true });
-  if (!isSpellbookPreparationFullModeEnabled()) throw new Error(t("Full spellbook preparation is off in module settings. Your unsaved changes are still here."));
+  if (!isSpellbookPreparedVariantSupportEnabled() || Boolean(fixture.variantsOnly) !== isVariantsOnlyMode()) throw new Error(t("Full spellbook preparation is off in module settings. Your unsaved changes are still here."));
   if (!isSpellbookManagementEnabled(actor, normalizedBookId)) throw new Error(t("Turn on Use NAS for this spellbook and save its options before preparing spells."));
   if (fixture.actorId !== id(actor.id) || fixture.actorUuid !== id(actor.uuid) || fixture.bookId !== normalizedBookId) {
     throw new Error(t("This preparation belongs to a different actor or spellbook."));
@@ -290,19 +366,34 @@ export async function applyActorPreparation(actor, bookId, fixture, draft) {
   const fresh = loadActorSpellbook(actor, normalizedBookId);
   if (fixture.metadataSnapshot !== fresh.metadataSnapshot) throw new Error(t("The spellbook changed. Reopen it before preparing spells."));
   const staged = stagedFixture(actor, normalizedBookId, fixture, fresh);
-  const validation = getActorPreparationValidation(staged, draft);
+  const validation = getActorPreparationValidation(staged, draft, {
+    savedCounts: new Map(fresh.spells.map(spell => [spell.id, spell.prepared])), savedMetadata: draftMetadata(fresh)
+  });
+  if (validation.canSaveReductions) {
+    const previous = new Map(fixture.spells.map(spell => [spell.id, spell.prepared]));
+    if (fresh.spells.some(spell => validation.counts.get(spell.id) < spell.prepared && previous.get(spell.id) !== spell.prepared)) {
+      throw new Error(t("The spellbook changed. Reopen it before preparing spells."));
+    }
+    const updated = await reducePreparationItems(actor, normalizedBookId, fresh.spells, validation.counts, fresh.mode, fresh.managed);
+    return { fixture: loadActorSpellbook(actor, normalizedBookId), idMap: new Map(), reductionsOnly: true, updated, created: 0, deleted: 0 };
+  }
   if (!validation.valid) {
     const error = new Error(validation.errors.join("\n"));
     error.validation = validation;
     throw error;
   }
 
+  const known = sourcesForBook(actor, normalizedBookId);
+  if (fresh.variantsOnly) {
+    const variantSources = new Set(staged.spells.filter(spell => spell.isVariant).map(spell => spell.knownSpellId));
+    await rememberVariantSources(actor, normalizedBookId, known.filter(entry => variantSources.has(entry.id)));
+  }
   const idMap = new Map();
   for (const spell of staged.spells.filter((entry) => entry.isVariant)) {
     let entryId = spell.id;
     if (entryId.startsWith("draft-")) {
-      const known = getKnownSpells(actor, normalizedBookId).find((entry) => entry.id === spell.knownSpellId);
-      const created = await addPreparedSpellVariant(actor, normalizedBookId, known, { suffix: spell.suffix });
+      const source = known.find((entry) => entry.id === spell.knownSpellId);
+      const created = await addPreparedSpellVariant(actor, normalizedBookId, source, { suffix: spell.suffix });
       if (!created) throw new Error(t("Could not create the prepared variant."));
       entryId = created.id;
       idMap.set(spell.id, entryId);
@@ -313,26 +404,38 @@ export async function applyActorPreparation(actor, bookId, fixture, draft) {
   for (const entryId of staged.removedEntryIds) {
     if (!entryId.startsWith("draft-")) await removePreparedSpellVariant(actor, normalizedBookId, entryId);
   }
-  for (const knownId of staged.removedKnownSpellIds) {
-    await removePreparedSpellVariantsForKnown(actor, normalizedBookId, knownId);
-    await removeKnownSpell(actor, normalizedBookId, knownId);
-  }
-  const known = getKnownSpells(actor, normalizedBookId);
   const counts = new Map([...validation.counts].map(([entryId, count]) => [idMap.get(entryId) ?? entryId, count]));
-  const entries = staged.spells.map((spell) => ({ ...spell.preparedEntry, id: idMap.get(spell.id) ?? spell.id }));
+  const active = fresh.variantsOnly ? [...fresh.nativePreparations, ...staged.spells.filter(spell => spell.isVariant)] : staged.spells;
+  const entries = active.map((spell) => ({ ...spell.preparedEntry, id: idMap.get(spell.id) ?? spell.id }));
   const domainCopies = new Map([...validation.domainCopies].map(([key, count]) => [idMap.get(key) ?? key, count]));
-  const result = await syncGeneratedPreparedSpellItems(actor, normalizedBookId, known, entries, counts, fresh.mode, domainCopies);
-  await completeSpellbookPreparation(actor, normalizedBookId);
+  const result = await syncGeneratedPreparedSpellItems(actor, normalizedBookId, known, entries, counts, fresh.mode, domainCopies, { variantsOnly: fresh.variantsOnly });
+  for (const knownId of staged.removedKnownSpellIds) {
+    const record = known.find(entry => entry.id === knownId);
+    const source = getSourceItemForKnownSpell(actor, normalizedBookId, record);
+    if (staged.sourceDeletions[knownId]) {
+      const current = getKnownSpells(actor, normalizedBookId);
+      if (isVariantsOnlyMode() || !isSpellbookPreparedVariantSupportEnabled() || !isSpellbookManagementEnabled(actor, normalizedBookId)
+        || !source || source.id !== staged.sourceDeletions[knownId]
+        || !current.some(entry => entry.id === knownId && entry.sourceItemId === source.id)) {
+        throw new Error(localizePreparation("removal.sourceChanged", "The actor spell has changed. Discard changes and select it again before deleting it."));
+      }
+      await actor.deleteEmbeddedDocuments("Item", [source.id]);
+    }
+    await removePreparedSpellVariantsForKnown(actor, normalizedBookId, knownId);
+    await removeKnownSpell(actor, normalizedBookId, knownId, { excludeSourceId: fresh.variantsOnly && source?.id });
+  }
+  if (!fresh.variantsOnly || fresh.needsNativeTransfer) await completeSpellbookPreparation(actor, normalizedBookId);
   if (actor.sheet?.rendered) actor.sheet.render(false);
   return { fixture: loadActorSpellbook(actor, normalizedBookId), idMap, ...result };
 }
 
-export async function importActorSpells(actor, bookId) {
+export async function importActorSpells(actor, bookId, decision = null) {
   const normalizedBookId = id(bookId);
   requireBook(actor, normalizedBookId, { writable: true });
+  if (decision && (!isSpellbookPreparedVariantSupportEnabled() || (isVariantsOnlyMode() && decision.separate))) throw new Error(t("Prepare spells on the actor sheet."));
   if (!isSpellbookManagementEnabled(actor, normalizedBookId)) throw new Error(t("Turn on Use NAS for this spellbook and save its options before adding spells."));
-  if (isKnownSpellbookInitialized(actor, normalizedBookId)) await importMissingKnownSpells(actor, normalizedBookId);
-  else await initializeKnownSpellbook(actor, normalizedBookId, { importCurrent: true });
+  if (isVariantsOnlyMode() && !decision) await restoreExcludedSources(actor, normalizedBookId);
+  else await importMissingKnownSpells(actor, normalizedBookId, decision);
   return loadActorSpellbook(actor, normalizedBookId);
 }
 
@@ -340,10 +443,8 @@ export async function startEmptyActorSpellbook(actor, bookId) {
   const normalizedBookId = id(bookId);
   requireBook(actor, normalizedBookId, { writable: true });
   if (!isSpellbookManagementEnabled(actor, normalizedBookId)) throw new Error(t("Turn on Use NAS for this spellbook and save its options before adding known spells."));
-
   if (!isKnownSpellbookInitialized(actor, normalizedBookId)) {
     await initializeKnownSpellbook(actor, normalizedBookId, { importCurrent: false });
   }
-
   return loadActorSpellbook(actor, normalizedBookId);
 }

@@ -7,6 +7,7 @@ import {
   setDictionaryPrefixedStrings
 } from "./itemDictionarySelection.js";
 import { resolveMetamagicNameFromDatabase } from "../metamagic/metamagic.js";
+import { matchesPerfectedSpell } from "../metamagic/feats/spellPerfection.js";
 import { MODULE } from "../../../common/module.js";
 import { elementFromHtmlLike } from "../../../common/foundryCompat.js";
 import { getKineticistMetamagicSources } from "../metamagic/classes/index.js";
@@ -132,9 +133,7 @@ const METAMAGIC_SLOT_COSTS = {
   "Widen Spell": 3,
   "Empower Spell": 2,
 };
-
 const SPONTANEOUS_METAFOCUS_SELECTED_FLAG = "SMFSC";
-
 const SPONTANEOUS_METAFOCUS_SPELL_FLAG_PREFIX = "SMFSS";
 
 function localizeMetamagic(path) {
@@ -682,7 +681,6 @@ export async function addMetamagicCheckbox(dialog, html) {
   let checkboxLabel = "Metamagic";
   if (getActionItemType(dialog) === "spell") {
     metamagicSources = await getAvailableMetamagicSources(actor, { resolveEnglishNames: false });
-
     const invocationSources = await getKineticInvocationSpellMetamagicSources(actor, item);
     if (invocationSources?.length) {
       metamagicSources = [...metamagicSources, ...invocationSources];
@@ -750,7 +748,6 @@ export async function addMetamagicCheckbox(dialog, html) {
     maleficiumSource = isEvilDescriptorSpellItem(item) ? await getMaleficiumSource(actor) : null;
     maskFocusSource = !isSpellLikeSpellbookItem(item) ? await getMaskFocusSource(actor) : null;
   } else if (isSpellLikeAbilityItem(dialog)) {
-
     metamagicSources = await getKineticistMetamagicSources(actor, item);
     checkboxLabel = "Metakinesis";
     traitModifierSources = await getRacialSpellLikeTraitSources(actor, item);
@@ -770,7 +767,6 @@ export async function addMetamagicCheckbox(dialog, html) {
     mimicMetamagicStandaloneSources = [];
     traitModifierSources = [];
     eldritchResearcherSource = null;
-    spellPerfectionSource = null;
     spontaneousMetafocusSource = null;
     magicalLineageSource = null;
     extendedScryingSource = null;
@@ -1623,7 +1619,7 @@ async function renderSpellPerfectionStandaloneControl(dialog, form, actor, sourc
   }
   const actionItem = dialog?.action?.item ?? null;
   const configured = Boolean(state.selectedSpellUuid);
-  const matches = selectedSpellMatchesActionItem(actionItem, state.selectedSpellUuid);
+  const matches = matchesPerfectedSpell(actionItem, state.selectedSpellUuid);
   if (configured && !matches) return;
 
   const label = document.createElement("label");
@@ -2483,7 +2479,7 @@ function updateMetamagicInfoSection(infoContainer, {
   const spellPerfection = featOptions?.spellPerfection;
   if (
     spellPerfection?.enabled === true
-    && selectedSpellMatchesActionItem(actionItem, spellPerfection?.selectedSpellUuid ?? "")
+    && matchesPerfectedSpell(actionItem, spellPerfection?.selectedSpellUuid ?? "")
   ) {
     spellPerfectionWaiver = selected.reduce((max, metaName) => {
       if ((metaName ?? "").toString() === "Quicken Spell" && timelessSoulApplies) return max;

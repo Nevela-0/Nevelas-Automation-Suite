@@ -2,6 +2,7 @@ import { createNasId } from "../../utils/nasIds.js";
 import { clonePlainData } from "../../../../common/foundryCompat.js";
 import { MODULE } from "../../../../common/module.js";
 import { isSpellbookManagementEnabled } from "./preferences.js";
+import { isSpellbookPreparedVariantSupportEnabled, isVariantsOnlyMode } from "./settings.js";
 import {
   AUTO_SUFFIX_MODE,
   MANUAL_SUFFIX_MODE,
@@ -182,7 +183,6 @@ export function makeGeneratedPreparedItemData(bookId, knownSpell, preparedEntry,
     preparedEntry
   });
   delete data._id;
-
   delete data.ownership;
 
   data.type = "spell";
@@ -198,7 +198,6 @@ export function makeGeneratedPreparedItemData(bookId, knownSpell, preparedEntry,
 
   if (mode === "hybrid") {
     data.system.preparation.value = count > 0 ? 1 : 0;
-
     data.system.preparation.max = data.system.preparation.value;
   } else {
     data.system.preparation.value = count;
@@ -215,6 +214,12 @@ export function makeGeneratedPreparedItemData(bookId, knownSpell, preparedEntry,
 export function getSourceItemForKnownSpell(actor, bookId, knownSpell) {
   const source = getActorItem(actor, knownSpell?.sourceItemId);
   return isLiveSourceSpell(source, bookId) ? source : null;
+}
+
+export function getPreparedSourceSpell(item) {
+  const flag = getGeneratedPreparedSpellItemFlag(item);
+  if (!flag?.generated || flag.spellbookId !== item.system?.spellbook || !isSpellbookPreparedVariantSupportEnabled()) return null;
+  return getSourceItemForKnownSpell(item.actor, flag.spellbookId, flag);
 }
 
 function getSyncOptions() {
@@ -459,6 +464,34 @@ export function getGeneratedPreparedCount(item, mode) {
   return coerceNonNegativeInteger(item.system?.preparation?.max ?? item.system?.preparation?.value ?? 0);
 }
 
+export async function reducePreparationItems(actor, bookId, spells, counts, mode, managed) {
+  const updates = [];
+  for (const spell of spells) {
+    let remove = spell.prepared - counts.get(spell.id);
+    if (!(remove > 0)) continue;
+    const source = getSourceItemForKnownSpell(actor, bookId, spell);
+    const items = getCastingItemsForPreparation(actor, bookId, spell.preparedEntry, source, managed);
+    items.sort((a, b) => Number(getPreparedItemFlag(b)?.regularSlotCopy === true) - Number(getPreparedItemFlag(a)?.regularSlotCopy === true));
+    for (const item of items) {
+      const max = getGeneratedPreparedCount(item, mode);
+      const spent = mode === "hybrid" ? 0 : getSpentPreparationCount(item);
+      const take = mode === "hybrid" ? max : Math.min(remove, Math.max(0, max - spent));
+      if (!take) continue;
+      updates.push({ _id: item.id, "system.preparation.max": max - take, "system.preparation.value": max - take - spent });
+      remove -= take;
+    }
+  }
+  if (updates.length) await actor.updateEmbeddedDocuments("Item", updates, getSyncOptions());
+  return updates.length;
+}
+
+export function getCastingItemsForPreparation(actor, bookId, entry, source, managed) {
+  const items = managed ? getGeneratedPreparedSpellItemsForEntry(actor, bookId, entry) : [];
+  if (entry.variant !== CUSTOM_PREPARED_VARIANT && source &&
+    (isVariantsOnlyMode() || !items.some(item => !isRegularBasePreparation(item)))) items.push(source);
+  return items;
+}
+
 export async function deletePreparedSpellItemsForKnown(actor, bookId, knownSpellId) {
   const normalizedKnownSpellId = normalizeId(knownSpellId);
   if (!normalizedKnownSpellId) return 0;
@@ -498,31 +531,7 @@ export async function deletePreparedSpellItemForEntry(actor, bookId, entryId) {
   return ids.length;
 }
 
-export async function clearSourceSpellPreparationCounts(actor, bookId) {
-  const normalizedBookId = normalizeId(bookId);
-  if (!normalizedBookId) return 0;
-
-  const updates = getActorItems(actor)
-    .filter((item) => (
-      item?.type === "spell"
-      && normalizeId(item.system?.spellbook) === normalizedBookId
-      && !isGeneratedPreparedSpellItem(item)
-      && !isAtWillSpell(item)
-    ))
-    .map((item) => ({
-      _id: item.id,
-      "system.preparation.value": 0,
-      "system.preparation.max": 0
-    }));
-
-  if (updates.length > 0) {
-    await actor.updateEmbeddedDocuments("Item", updates, getSyncOptions());
-  }
-
-  return updates.length;
-}
-
-export async function syncGeneratedPreparedSpellItems(actor, bookId, knownSpells, preparedEntries, desiredById, mode, domainCopies = new Map()) {
+export async function syncGeneratedPreparedSpellItems(actor, bookId, knownSpells, preparedEntries, desiredById, mode, domainCopies = new Map(), { variantsOnly = false } = {}) {
   const normalizedBookId = normalizeId(bookId);
   if (!normalizedBookId) return { created: 0, updated: 0, deleted: 0 };
   if (!isSpellbookManagementEnabled(actor, normalizedBookId)) {
@@ -551,6 +560,7 @@ export async function syncGeneratedPreparedSpellItems(actor, bookId, knownSpells
   const updates = [];
   const deleteIds = [];
   const entryIds = new Set();
+  const nativeSources = new Set();
 
   for (const preparedEntry of preparedEntries ?? []) {
     const entryId = normalizeId(preparedEntry?.id);
@@ -562,6 +572,24 @@ export async function syncGeneratedPreparedSpellItems(actor, bookId, knownSpells
     const existing = existingByEntryId.get(entryId) ?? [];
     const sourceItem = getSourceItemForKnownSpell(actor, normalizedBookId, knownSpell);
     const sourceAtWill = isAtWillSpell(sourceItem ?? knownSpell?.itemData);
+    const base = preparedEntry.variant === BASE_PREPARED_VARIANT;
+    const legacy = base && existing.find(item => !isRegularBasePreparation(item));
+    if (variantsOnly && base) {
+      if (legacy && sourceItem && !sourceAtWill) {
+        const legacyCopies = existing.filter(item => !isRegularBasePreparation(item));
+        const charged = legacyCopies.filter(item => item.system.preparation.max || item.system.preparation.value);
+        if (charged.length) {
+          const max = charged.reduce((sum, item) => sum + item.system.preparation.max, sourceItem.system.preparation?.max ?? 0);
+          const value = charged.reduce((sum, item) => sum + item.system.preparation.value, sourceItem.system.preparation?.value ?? 0);
+          updates.push({ _id: sourceItem.id,
+            "system.preparation.max": mode === "hybrid" ? Math.min(1, Math.max(max, value)) : max,
+            "system.preparation.value": mode === "hybrid" ? Math.min(1, value) : value });
+          for (const item of charged) updates.push({ _id: item.id, "system.preparation.max": 0, "system.preparation.value": 0 });
+        }
+        deleteIds.push(...legacyCopies.map(item => item.id));
+      }
+      continue;
+    }
     const desiredCount = coerceNonNegativeInteger(desiredById?.get?.(entryId) ?? 0);
     const count = mode === "hybrid" ? (desiredCount > 0 ? 1 : 0) : desiredCount;
     if (!knownSpell || !sourceItem || sourceAtWill || count <= 0) {
@@ -571,46 +599,59 @@ export async function syncGeneratedPreparedSpellItems(actor, bookId, knownSpells
 
     const domain = sourceItem.isDomain === true || sourceItem.system?.domain === true;
     const mainCount = domain ? domainCopies.get(entryId) ?? count : count;
+    const native = base && !legacy;
+    if (native && mainCount > 0) nativeSources.add(sourceItem.id);
     const stacks = [mainCount, count - mainCount].map((max, index) => {
       const regularCopy = index === 1;
-      const item = existing.find(candidate => (getPreparedItemFlag(candidate)?.regularSlotCopy === true) === regularCopy);
+      const item = native && !regularCopy ? sourceItem : existing.find(candidate => (getPreparedItemFlag(candidate)?.regularSlotCopy === true) === regularCopy);
       return { max, regularCopy, item, spent: Math.min(max, getSpentPreparationCount(item)) };
     });
-    const previous = existing.length ? existing : preparedEntry.variant === BASE_PREPARED_VARIANT ? [sourceItem] : [];
+    const previous = native ? [...existing, sourceItem] : existing;
     let spentToMove = mode === "prepared"
       ? previous.reduce((sum, item) => sum + getSpentPreparationCount(item), 0) - stacks.reduce((sum, stack) => sum + stack.spent, 0)
       : 0;
     const kept = new Set();
     for (const stack of stacks) {
       if (!stack.max) continue;
+      let remaining = stack.max;
+      if (mode === "prepared") {
+        const transferred = Math.min(spentToMove, stack.max - stack.spent);
+        remaining -= stack.spent + transferred;
+        spentToMove -= transferred;
+      }
+      if (stack.item) kept.add(stack.item.id);
+      if (stack.item === sourceItem) {
+        if (sourceItem.system.preparation?.max !== stack.max || sourceItem.system.preparation?.value !== remaining) {
+          updates.push({ _id: sourceItem.id, "system.preparation.max": stack.max, "system.preparation.value": remaining });
+        }
+        continue;
+      }
       const data = makeGeneratedPreparedItemData(normalizedBookId, knownSpell, preparedEntry, sourceItem, stack.max, mode);
+      data.system.preparation.value = remaining;
       if (stack.regularCopy) {
         data.system.domain = false;
         data.flags[MODULE.ID][SPELLBOOK_PREPARED_ITEM_FLAG].regularSlotCopy = true;
       }
-      if (mode === "prepared") {
-        const transferred = Math.min(spentToMove, stack.max - stack.spent);
-        data.system.preparation.value -= stack.spent + transferred;
-        spentToMove -= transferred;
-      }
-      if (stack.item) {
-        data._id = stack.item.id;
-        kept.add(stack.item.id);
-        updates.push(data);
-      } else creates.push(data);
+      if (stack.item) updates.push({ ...data, _id: stack.item.id });
+      else creates.push(data);
     }
     deleteIds.push(...existing.filter(item => !kept.has(item.id)).map(item => item.id));
   }
 
   for (const [entryId, items] of existingByEntryId.entries()) {
     if (!entryIds.has(entryId)) {
-      deleteIds.push(...items.map((item) => item.id).filter(Boolean));
+      deleteIds.push(...items.filter(item => !variantsOnly || getPreparedItemFlag(item)?.variant === CUSTOM_PREPARED_VARIANT).map(item => item.id).filter(Boolean));
     }
   }
 
   const uniqueDeleteIds = Array.from(new Set(deleteIds));
-  if (uniqueDeleteIds.length > 0) {
-    await actor.deleteEmbeddedDocuments("Item", uniqueDeleteIds, getSyncOptions());
+  if (!variantsOnly) {
+    for (const known of knownSpellMap.values()) {
+      const item = getSourceItemForKnownSpell(actor, normalizedBookId, known);
+      if (!item || nativeSources.has(item.id) || isAtWillSpell(item)) continue;
+      if (item.system.preparation?.max || item.system.preparation?.value) updates.push({ _id: item.id,
+        "system.preparation.max": 0, "system.preparation.value": 0 });
+    }
   }
   if (updates.length > 0) {
     await actor.updateEmbeddedDocuments("Item", updates, getSyncOptions());
@@ -618,8 +659,9 @@ export async function syncGeneratedPreparedSpellItems(actor, bookId, knownSpells
   if (creates.length > 0) {
     await actor.createEmbeddedDocuments("Item", creates, getSyncOptions());
   }
-
-  await clearSourceSpellPreparationCounts(actor, normalizedBookId);
+  if (uniqueDeleteIds.length > 0) {
+    await actor.deleteEmbeddedDocuments("Item", uniqueDeleteIds, getSyncOptions());
+  }
   await markSpellbookPreparedItemsManaged(actor, normalizedBookId);
 
   return {

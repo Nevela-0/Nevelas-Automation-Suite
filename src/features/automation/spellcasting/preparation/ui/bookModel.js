@@ -68,12 +68,7 @@ export function compilePrototypeBook(fixture, pageSize = PROTOTYPE_PAGE_SIZE) {
   });
 
   for (const group of groupSpellsByLevel(fixture.spells)) {
-    if (faces.length % 2 === 1) {
-      addFace(faces, "blank", {
-        level: group.level,
-        levelLabel: group.label
-      });
-    }
+    if (faces.length % 2 === 1) addFace(faces, "blank");
 
     const pageCount = Math.max(1, Math.ceil(group.spells.length / safePageSize));
     const bookmark = {
@@ -209,3 +204,4 @@ export function serializePrototypeDraft(book, draft) {
     prepared: Math.max(0, Math.trunc(Number(draft.get(spell.id)) || 0))
   }));
 }
+

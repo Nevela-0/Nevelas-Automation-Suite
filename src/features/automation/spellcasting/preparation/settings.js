@@ -69,6 +69,10 @@ export function isSpellbookPreparedVariantSupportEnabled() {
     && getSpellbookPreparationMode() !== SPELLBOOK_PREPARATION_MODES.CLASSIC;
 }
 
+export function isVariantsOnlyMode() {
+  return isMetamagicAutomationEnabled() && getSpellbookPreparationMode() === SPELLBOOK_PREPARATION_MODES.VARIANTS_ONLY;
+}
+
 export function isSpellbookRestResetEnabled() {
   return isSpellbookPreparationFullModeEnabled()
     && getSpellbookDefaultRestMode() === SPELLBOOK_DEFAULT_REST_MODES.RESELECT;
@@ -107,7 +111,7 @@ export function shouldAutoOpenSpellbookPreparationAfterRest() {
 }
 
 export function shouldShowSpellbookPrepareControl() {
-  return isSpellbookPreparationFullModeEnabled()
+  return isSpellbookPreparedVariantSupportEnabled()
     && getSetting(SPELLBOOK_PREPARATION_SETTING_KEYS.SHOW_ACTOR_SHEET_PREPARE_CONTROL, true) !== false;
 }
 

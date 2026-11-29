@@ -40,7 +40,6 @@ function candidateEntries(actor, source, base, random) {
   const originalLevel = Number(source.system.level) || 0;
   const remember = (selections) => {
     const metamagic = normalizeMetamagicSelections(selections, { originalLevel, sourceItem: source });
-
     const increased = originalLevel + metamagic.filter((selection) => selection.key !== "heightenSpell")
       .reduce((total, selection) => total + selection.slotIncrease, 0);
     const level = calculatePreparedSlotLevel(originalLevel, metamagic);
@@ -59,7 +58,6 @@ function candidateEntries(actor, source, base, random) {
       options: choice.hasHeightenOptions ? { heightenSpellLevel: value }
         : choice.hasReachOptions ? { reachSpellSteps: value } : {} }));
   });
-
   for (const selections of choicesWithSelections) for (const selection of selections) remember([selection]);
   for (let attempt = 0; choices.length > 1 && attempt < MAX_RANDOM_COMBINATIONS && entries.size < MAX_CANDIDATES_PER_SPELL; attempt++) {
     const selections = [];
@@ -81,6 +79,7 @@ export function planRandomSpellbookPreparation(actor, requestedBookId, {
   if (!getEligibleSpellbookIds(actor).includes(bookId)) throw new Error(t("Choose an active prepared or hybrid spellbook."));
   if (!isSpellbookManagementEnabled(actor, bookId)) throw new Error(t("NAS management is off for this spellbook."));
   fixture ??= loadActorSpellbook(actor, bookId);
+  if (fixture.variantsOnly) throw new Error(t("Prepare spells on the actor sheet."));
   if (key(fixture.actorUuid) !== key(actor.uuid) || key(fixture.actorId) !== key(actor.id) || fixture.bookId !== bookId) {
     throw new Error(t("This preparation belongs to a different actor or spellbook."));
   }
@@ -88,7 +87,6 @@ export function planRandomSpellbookPreparation(actor, requestedBookId, {
   if (fixture.unavailableReason || fixture.refreshConflicts?.length) throw new Error(fixture.unavailableReason || t("Resolve the spellbook's conflicting changes before choosing random preparation."));
   const removedKnown = new Set(fixture.removedKnownSpellIds ?? []);
   const removedEntries = new Set(fixture.removedEntryIds ?? []);
-
   const spells = (fixture.spells ?? []).filter((spell) => !(spell.randomPreparation === true && spell.id.startsWith("draft-")))
     .map((spell) => clonePlainData(spell));
   const originalOrder = new Map(spells.map((spell, index) => [spell.id, index]));
@@ -103,12 +101,10 @@ export function planRandomSpellbookPreparation(actor, requestedBookId, {
       .map((spell) => [signature(spell.preparedEntry, source), spell]));
     for (const [entrySignature, entry] of entries) {
       const matching = entrySignature === "[]" ? base : existing.get(entrySignature);
-
       const preparedEntry = matching ? { ...clonePlainData(matching.preparedEntry), metamagic: entry.metamagic,
         metamagicOptions: entry.metamagicOptions, preparedSlotLevel: entry.preparedSlotLevel } : entry;
       const selections = normalizeMetamagicSelections(preparedEntry.metamagic, { originalLevel: base.originalLevel, sourceItem: source });
       const preparedSlotLevel = calculatePreparedSlotLevel(base.originalLevel, selections);
-
       const spell = matching && entrySignature === "[]" ? matching : { ...base, id: preparedEntry.id,
         isVariant: true, spent: matching?.spent ?? 0, preparedEntry, suffix: preparedEntry.suffix, level: preparedSlotLevel,
         preparedSlotLevel, metamagicSelections: selections, metamagic: getMetamagicSummary(selections) };
@@ -133,7 +129,7 @@ export function planRandomSpellbookPreparation(actor, requestedBookId, {
       }
       const ordered = [...trial.values()].sort((a, b) =>
         Number(Boolean(a.spell.regularEligible)) - Number(Boolean(b.spell.regularEligible)) || a.order - b.order);
-      const total = { domainCap: level.domainCap, normalUsed: 0, domainUsed: 0 };
+      const total = { domainCap: level.domainCap, normalUsed: level.normalReserved ?? 0, domainUsed: level.domainReserved ?? 0 };
       for (const row of ordered) allocatePreparationCopies(total, row.spell, row.count);
       return total;
     };
@@ -197,7 +193,6 @@ export function planRandomSpellbookPreparation(actor, requestedBookId, {
 export async function applyRandomSpellbookPreparation(actor, bookId, options = {}) {
   const fixture = loadActorSpellbook(actor, bookId);
   const plan = planRandomSpellbookPreparation(actor, bookId, { ...options, fixture });
-
   if (plan.warnings.some((warning) => warning.includes("capacity is unknown"))) {
     throw new Error(t("Random preparation was not applied because a spellbook capacity is unknown. Saved choices were retained."));
   }

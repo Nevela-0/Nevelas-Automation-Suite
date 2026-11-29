@@ -39,6 +39,10 @@ function formatFaceLabel(face) {
   return face.title || t("Blank page");
 }
 
+function currentSpellLevel(view) {
+  return [view.left, view.right].find(face => face?.content)?.level ?? null;
+}
+
 export class SpellbookPrototypeApp extends FormApplication {
   static get defaultOptions() {
     return foundry.utils.mergeObject(super.defaultOptions, {
@@ -89,6 +93,7 @@ export class SpellbookPrototypeApp extends FormApplication {
 
   getData() {
     const view = getPrototypeView(this.book, this.cursor, this.displayMode);
+    const currentLevel = this.coverOpen ? currentSpellLevel(view) : null;
     const totalsByLevel = this._totalsByLevel();
     const faces = this.book.faces.map((face) => {
       const total = totalsByLevel.get(face.level) ?? 0;
@@ -125,7 +130,7 @@ export class SpellbookPrototypeApp extends FormApplication {
       faces,
       bookmarks: this.book.bookmarks.map((bookmark) => ({
         ...bookmark,
-        active: view.faceIndexes.some((faceIndex) => this.book.faces[faceIndex]?.level === bookmark.level)
+        active: currentLevel === bookmark.level
       })),
       currentFace: this.cursor,
       maxFace: Math.max(0, this.book.faces.length - 1),
@@ -253,7 +258,6 @@ export class SpellbookPrototypeApp extends FormApplication {
         this._returnFromClosedPopout();
         return;
       }
-
       if (node?.style) node.style.visibility = "hidden";
       void this.close(approvedPrototypeClose({ animate: false }));
     });
@@ -274,7 +278,6 @@ export class SpellbookPrototypeApp extends FormApplication {
   }
 
   _returnFromClosedPopout() {
-
     this._clearPopoutReturn();
     const transfer = {};
     this.popoutReturn = transfer;
@@ -313,10 +316,8 @@ export class SpellbookPrototypeApp extends FormApplication {
     if (this.close?.prototypeCloseGuard === this) return;
     const delegatedClose = this.close;
     const guarded = (...args) => this._closeProtection().request(args[0] ?? {}, async options => {
-
       await this._beginDismissal(options);
       const result = await delegatedClose.call(this, options, ...args.slice(1));
-
       if (!this.closePromise) await SpellbookPrototypeApp.prototype.close.call(this, options);
       if (owner && !owner.closed) owner.close?.();
       return result;
@@ -411,7 +412,6 @@ export class SpellbookPrototypeApp extends FormApplication {
     if ((widthChanged || heightChanged) && Number.isFinite(this.position?.left) && Number.isFinite(this.position?.top)) {
       this.setPosition({ left: this.position.left, top: this.position.top });
     }
-
     this.layoutPreference = "wide";
     if (this.displayMode === "wide") {
       this._syncLayoutClass();
@@ -452,12 +452,12 @@ export class SpellbookPrototypeApp extends FormApplication {
     this.settingsHook = Hooks.on("nasSpellbookSettingsChanged", key => {
       if (this.dismissing) return;
       if (key === SPELLBOOK_PREPARATION_SETTING_KEYS.ANIMATION_MODE && !this.motionPreferenceSaving) {
-
         const mode = getSpellbookAnimationMode();
         if (mode !== this.motionMode) this._setMotionMode(mode);
       }
       if (key === SPELLBOOK_PREPARATION_SETTING_KEYS.MODE || key === "enableMetamagicAutomation") {
-        this.functionality?.refresh();
+        if (this.functionality?.refreshPreparationMode) this.functionality.refreshPreparationMode();
+        else this.functionality?.refresh();
       }
     });
   }
@@ -590,13 +590,13 @@ export class SpellbookPrototypeApp extends FormApplication {
     previous?.setAttribute("aria-label", this.cursor === 0 ? t("Close the spellbook") : t("Turn to the previous page"));
     next?.setAttribute("aria-label", this.coverOpen ? t("Turn to the next page") : t("Open the spellbook"));
 
+    const currentLevel = this.coverOpen ? currentSpellLevel(view) : null;
     for (const bookmark of this.root.querySelectorAll("[data-proto-bookmark]")) {
       bookmark.disabled = coverMoving || !this.coverOpen;
-      const level = Number(bookmark.dataset.level);
-      bookmark.classList.toggle(
-        "nas-proto-bookmark-active",
-        view.faceIndexes.some((faceIndex) => this.book.faces[faceIndex]?.level === level)
-      );
+      const active = Number(bookmark.dataset.level) === currentLevel;
+      bookmark.classList.toggle("nas-proto-bookmark-active", active);
+      if (active) bookmark.setAttribute("aria-current", "location");
+      else bookmark.removeAttribute("aria-current");
     }
 
     const range = this.root.querySelector("[data-proto-control='face']");
@@ -614,7 +614,6 @@ export class SpellbookPrototypeApp extends FormApplication {
     const moving = stage?.dataset.cover === "moving";
     const canonical = this.root.querySelector(".nas-proto-canonical");
     canonical?.toggleAttribute("inert", moving || !this.coverOpen);
-
     hideBookRegion(canonical, !moving && !this.coverOpen);
     const insideFront = this._faceElement(0);
     if (insideFront) hideBookRegion(insideFront, moving || !insideFront.classList.contains("nas-proto-face-active"));
@@ -638,7 +637,6 @@ export class SpellbookPrototypeApp extends FormApplication {
   _syncPageDepth(view) {
     const stage = this.root?.querySelector?.(".nas-proto-book-stage");
     if (!stage) return;
-
     const lastSpread = normalizePrototypeCursor(this.book, this.book.faces.length - 1, "wide");
     const currentSpread = normalizePrototypeCursor(this.book, view.cursor, "wide");
     const progress = lastSpread > 0 ? clamp(currentSpread / lastSpread, 0, 1) : 0;
@@ -732,12 +730,10 @@ export class SpellbookPrototypeApp extends FormApplication {
     if (root) { root.dataset.dismiss = "true"; root.setAttribute("inert", ""); }
     if (outer) {
       const rect = outer.getBoundingClientRect();
-
       outer.style.width = `${rect.width}px`;
       outer.style.height = `${rect.height}px`;
       const owner = outer.ownerDocument?.defaultView;
       if (owner && outer.ownerDocument !== globalThis.document) {
-
         owner.addEventListener("unload", () => outer.remove(), { once: true });
       }
     }
@@ -754,7 +750,6 @@ export class SpellbookPrototypeApp extends FormApplication {
   }
 
   async dismissBook(options = {}) {
-
     return this._closeProtection().request(options, async approved => {
       await this._beginDismissal(approved);
       return this.close(approvedPrototypeClose({ ...approved, animate: false }));
@@ -792,7 +787,6 @@ export class SpellbookPrototypeApp extends FormApplication {
     this.popoutHooks = [];
     try { return await super.close({ ...options, submit: false, animate: false }); }
     finally {
-
       outer?.remove?.();
       this.dismissAnimation?.cancel();
     }

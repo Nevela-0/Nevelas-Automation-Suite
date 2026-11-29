@@ -81,6 +81,11 @@
                     </button>
                   </span>
                   {{/if}}
+                  {{#if @root.isActor}}
+                  <button type="button" data-proto-action="remove-row" aria-label="{{spell.removeTitle}}" title="{{spell.removeTitle}}" {{#unless spell.canRemove}}disabled{{/unless}}>
+                    <svg class="nas-proto-ink-glyph" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13M10 10v7m4-7v7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </button>
+                  {{/if}}
                 </span>
               </li>
               {{/each}}
@@ -111,6 +116,12 @@
                   </select>
                 </label>
                 <p class="nas-proto-context-status">{{@root.actorStatus}}</p>
+                {{#if @root.variantsOnly}}
+                <p>{{localize "NAS.spellbookPreparation.variantsOnly.instructions"}}</p>
+                {{#if @root.excludedSourceCount}}
+                <button type="button" data-proto-action="restore-rows">{{localize "NAS.spellbookPreparation.removal.restore"}} ({{@root.excludedSourceCount}})</button>
+                {{/if}}
+                {{else}}
                 {{#if @root.showFirstTimeSetup}}
                 <section class="nas-proto-catalogue-setup" data-proto-first-time-setup aria-label="{{localize "NAS.spellbookUI.m5dd968ff"}}">
                   <h4>{{localize "NAS.spellbookUI.m3d636daf"}}</h4>
@@ -127,10 +138,37 @@
                   <button type="button" data-proto-action="import-actor" {{#if @root.importDisabled}}disabled{{/if}}>{{@root.importButtonLabel}} ({{@root.importableSpellCount}})</button>
                 </section>
                 {{else}}
+                {{#unless @root.reviewOnly}}
                 <div class="nas-proto-catalogue-import">
                   <button type="button" data-proto-action="import-actor" {{#if @root.importDisabled}}disabled{{/if}}>{{@root.importButtonLabel}} ({{@root.importableSpellCount}})</button>
                 </div>
+                {{/unless}}
                 {{/if}}
+                {{/if}}
+                {{/if}}
+                {{#if @root.reimportChoices.length}}
+                <details class="nas-proto-management" {{#if @root.pendingReimports}}open{{/if}}>
+                  <summary>{{localize "NAS.spellbookPreparation.reimport.review"}}</summary>
+                  {{#each @root.reimportChoices as |choice|}}
+                  <div class="nas-proto-catalogue-setup" data-reimport-item="{{choice.itemId}}">
+                    <strong>{{choice.name}}{{#if choice.showItemId}} ({{choice.itemId}}){{/if}}</strong>
+                    <label>{{localize "NAS.spellbookPreparation.reimport.missingEntry"}}
+                      <select aria-label="{{localize "NAS.spellbookPreparation.reimport.missingEntry"}}">
+                        {{#if choice.multipleCandidates}}<option value="">{{localize "NAS.spellbookPreparation.reimport.choose"}}</option>{{/if}}
+                        {{#each choice.candidates as |candidate|}}
+                        <option value="{{candidate.id}}">{{candidate.name}}{{#if choice.multipleCandidates}} ({{candidate.sourceItemId}}){{/if}}</option>
+                        {{/each}}
+                      </select>
+                    </label>
+                    <div class="nas-proto-setup-actions">
+                      <button type="button" data-proto-action="reconnect">{{localize "NAS.spellbookPreparation.reimport.reconnect"}}</button>
+                      {{#if choice.canImportSeparately}}
+                      <button type="button" data-proto-action="import-separately">{{localize "NAS.spellbookPreparation.reimport.separate"}}</button>
+                      {{/if}}
+                    </div>
+                  </div>
+                  {{/each}}
+                </details>
                 {{/if}}
                 <button type="button" class="nas-proto-actor-sheet-action" data-proto-action="open-current-sheet">{{localize "NAS.spellbookUI.m32d6519"}}</button>
                 {{/if}}
@@ -144,24 +182,16 @@
                 {{#if @root.isActor}}
                 <details class="nas-proto-management" data-proto-management>
                   <summary>{{localize "NAS.spellbookUI.m6fc9245"}}</summary>
-                  <label>{{localize "NAS.spellbookUI.mf0de6306"}}
-                    <select data-proto-control="selected-spell">
-                      {{#each @root.spellOptions as |option|}}
-                      <option value="{{option.id}}" {{#if option.selected}}selected{{/if}}>{{option.name}}</option>
-                      {{/each}}
-                    </select>
-                  </label>
-                  <button type="button" data-proto-action="remove-selected" {{#unless @root.canEditActor}}disabled{{/unless}}>{{@root.removalLabel}}</button>
                   <fieldset class="nas-proto-policy-preview">
                     <legend>{{localize "NAS.spellbookUI.m7b9589e2"}}</legend>
                     <label class="nas-proto-check"><input type="checkbox" data-proto-control="managed" {{#if @root.managementEnabled}}checked{{/if}} {{#unless @root.canEditActor}}disabled{{/unless}}>{{localize "NAS.spellbookUI.mc7ce375c"}}</label>
-                    <label>{{localize "NAS.spellbookUI.m4fd4ebf3"}}
+                    {{#unless @root.variantsOnly}}<label>{{localize "NAS.spellbookUI.m4fd4ebf3"}}
                       <select data-proto-control="rest-mode" {{#unless @root.canEditActor}}disabled{{/unless}}>
                         {{#each @root.restOptions as |option|}}
                         <option value="{{option.value}}" {{#if option.selected}}selected{{/if}}>{{option.label}}</option>
                         {{/each}}
                       </select>
-                    </label>
+                    </label>{{/unless}}
                     <button type="button" data-proto-action="save-options" {{#if @root.saveOptionsDisabled}}disabled{{/if}}>{{localize "NAS.spellbookUI.m5f2bf4e6"}}</button>
                   </fieldset>
                 </details>
@@ -232,6 +262,7 @@
             data-proto-bookmark
             data-face-index="{{bookmark.faceIndex}}"
             data-level="{{bookmark.level}}"
+            {{#if bookmark.active}}aria-current="location"{{/if}}
             aria-label="{{localize "NAS.spellbookUI.mbd869c4a" name=bookmark.label}}">
             {{bookmark.shortLabel}}
           </button>
@@ -263,7 +294,7 @@
           <p class="nas-proto-draft-status" data-proto-draft-status aria-live="polite">{{draftNotice}}</p>
           <div class="nas-proto-apply-actions">
             <button type="button" data-proto-action="reset-draft">{{localize "NAS.spellbookUI.m690c678c"}}</button>
-            <button type="button" data-proto-action="random-preparation" title="{{localize "NAS.spellbookUI.mac3eb30e"}}" {{#if randomDisabled}}disabled{{/if}}>{{localize "NAS.spellbookUI.m6ffeff13"}}</button>
+            {{#unless variantsOnly}}<button type="button" data-proto-action="random-preparation" title="{{localize "NAS.spellbookUI.mac3eb30e"}}" {{#if randomDisabled}}disabled{{/if}}>{{localize "NAS.spellbookUI.m6ffeff13"}}</button>{{/unless}}
             <button type="submit" data-proto-apply {{#if applyDisabled}}disabled{{/if}}>{{applyLabel}}</button>
           </div>
           {{/if}}
@@ -274,4 +305,13 @@
       </section>
     </main>
   </div>
+  {{#if isActor}}
+  <dialog data-proto-removal class="nas-proto-removal-dialog" aria-labelledby="nas-proto-removal-title" aria-describedby="nas-proto-removal-detail">
+    <h3 id="nas-proto-removal-title"></h3>
+    <p id="nas-proto-removal-detail">{{localize "NAS.spellbookPreparation.removal.detail"}}</p>
+    <button type="button" data-proto-action="remove-book">{{localize "NAS.spellbookPreparation.removal.bookOnly"}}</button>
+    <button type="button" data-proto-action="remove-sheet">{{localize "NAS.spellbookPreparation.removal.alsoSheet"}}</button>
+    <button type="button" data-proto-action="cancel-removal" autofocus>{{localize "NAS.spellbookPreparation.removal.cancel"}}</button>
+  </dialog>
+  {{/if}}
 </form>

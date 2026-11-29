@@ -3,7 +3,6 @@ import { spellbookText as t } from "./i18n.js";
 import { MODULE } from "../../../../common/module.js";
 import { getEligibleSpellbookIds } from "./eligibility.js";
 import { getSpellbookPreparationPending, SPELLBOOK_PREPARATION_FLAG } from "./flags.js";
-import { getKnownSpells } from "./knownSpells.js";
 import {
   BASE_PREPARED_VARIANT,
   getGeneratedPreparedSpellItemFlag,
@@ -11,17 +10,16 @@ import {
   getPreparedSpellbook,
   getSourceItemForKnownSpell,
   isGeneratedPreparedSpellItem,
-  isRegularBasePreparation,
-  makeGeneratedPreparedItemData
+  isRegularBasePreparation
 } from "./preparedItems.js";
 import { getSpellbookLevelPreparationCaps } from "./slotAvailability.js";
+import { isVariantsOnlyMode } from "./settings.js";
 import {
   getSpellbookPreferences, SPELLBOOK_PREFERENCES_FLAG, SPELLBOOK_REST_MODES
 } from "./preferences.js";
 
 const queues = new WeakMap();
 const integer = value => Number.isFinite(Number(value)) ? Math.max(0, Math.trunc(Number(value))) : 0;
-
 const syncOptions = () => ({ nasSpellbookPreparation: true, pf1: { action: "spellbookPreparation" } });
 const prep = item => ({ value: integer(item?.system?.preparation?.value), max: integer(item?.system?.preparation?.max) });
 const update = (item, preparation) => ({ _id: item.id,
@@ -65,7 +63,6 @@ function verifyRestoredCapacity(actor, bookId, generated, preparations, movedSou
     if (!source) continue;
     add(flag?.regularSlotCopy ? item : source, integer(flag?.preparedSlotLevel ?? item.system?.level), preparations.get(item) ?? prep(item));
   }
-
   for (const source of Array.from(actor.items ?? [])) {
     if (source.type !== "spell" || `${source.system?.spellbook ?? ""}` !== bookId
       || source.system?.atWill === true || isGeneratedPreparedSpellItem(source) || movedSources.has(source.id)) continue;
@@ -84,7 +81,6 @@ async function saveOptions(actor, bookId, options) {
   const generated = getGeneratedPreparedSpellItems(actor, bookId).filter(item => item.system?.atWill !== true
     && `${item.system?.spellbook ?? ""}` === bookId);
   const updates = new Map(), originals = new Map();
-  const creates = [];
   let suspended = raw.suspendedPreparations ?? null;
   const stage = (item, preparation) => {
     if (item.isOwner === false) throw new Error(t("You do not have permission to update {name}.", {name: item.name || t("a spell")}));
@@ -97,15 +93,19 @@ async function saveOptions(actor, bookId, options) {
       suspended = generated.map(item => ({ itemId: item.id, ...prep(item) }));
       const restoredSources = new Set();
       for (const item of generated) {
-
         if (isRegularBasePreparation(item)) continue;
         const flag = getGeneratedPreparedSpellItemFlag(item);
         const source = restorableSource(actor, bookId, flag);
         if ((flag?.variant || BASE_PREPARED_VARIANT) === BASE_PREPARED_VARIANT && source) {
-
           if (restoredSources.has(source.id)) throw new Error(t("Duplicate NAS base preparations found. Apply a clean preparation before opting out."));
           restoredSources.add(source.id);
-          stage(source, prep(item));
+          const amount = prep(item);
+          if (isVariantsOnlyMode()) {
+            const native = prep(source);
+            amount.value += native.value;
+            amount.max += native.max;
+          }
+          stage(source, amount);
         }
         stage(item, { value: 0, max: 0 });
       }
@@ -120,6 +120,7 @@ async function saveOptions(actor, bookId, options) {
         if (!source) continue;
         let preparation;
         if ((flag?.variant || BASE_PREPARED_VARIANT) === BASE_PREPARED_VARIANT) {
+          if (isVariantsOnlyMode()) continue;
           if (movedSources.has(source.id)) throw new Error(t("Duplicate NAS base preparations found. Resolve the duplicate copies before enabling NAS."));
           movedSources.add(source.id);
           preparation = prep(source);
@@ -129,23 +130,7 @@ async function saveOptions(actor, bookId, options) {
         restorations.set(item, preparation);
         stage(item, preparation);
       }
-      for (const known of getKnownSpells(actor, bookId)) {
-        const source = restorableSource(actor, bookId, known);
-        if (!source || movedSources.has(source.id)) continue;
-        const preparation = prep(source);
-        const count = actor.system.attributes.spells.spellbooks[bookId].spellPreparationMode === "hybrid"
-          ? (preparation.value > 0 ? 1 : 0) : preparation.max;
-        if (!count) continue;
-        const data = makeGeneratedPreparedItemData(bookId, known, { id: `base:${known.id}`, knownSpellId: known.id,
-          variant: BASE_PREPARED_VARIANT }, source, count,
-        actor.system.attributes.spells.spellbooks[bookId].spellPreparationMode);
-        data.system.preparation = { ...data.system.preparation, ...preparation };
-        creates.push(data);
-        restorations.set(data, preparation);
-        movedSources.add(source.id);
-        stage(source, { value: 0, max: 0 });
-      }
-      verifyRestoredCapacity(actor, bookId, [...generated, ...creates], restorations, movedSources);
+      verifyRestoredCapacity(actor, bookId, generated, restorations, movedSources);
       suspended = null;
     }
   }
@@ -153,7 +138,6 @@ async function saveOptions(actor, bookId, options) {
   const record = { ...clonePlainData(raw), enabled: options.enabled, restMode: options.restMode,
     suspendedPreparations: suspended, updatedBy: globalThis.game?.user?.id ?? "" };
   const flagUpdate = { [`flags.${MODULE.ID}.${SPELLBOOK_PREFERENCES_FLAG}.books.${bookId}`]: record };
-
   if (!options.enabled) {
     const pending = getSpellbookPreparationPending(actor);
     if (pending?.pending === true && pending.bookIds?.includes(bookId)) {
@@ -165,21 +149,11 @@ async function saveOptions(actor, bookId, options) {
   if (updates.size && typeof actor.updateEmbeddedDocuments !== "function") {
     throw new Error(t("The actor cannot update its spell preparations."));
   }
-  if (creates.length && (typeof actor.createEmbeddedDocuments !== "function" || typeof actor.deleteEmbeddedDocuments !== "function")) {
-    throw new Error(t("The actor cannot transfer its PF1 preparations back to NAS."));
-  }
-  let created = [];
   try {
     if (updates.size) await actor.updateEmbeddedDocuments("Item", [...updates.values()], syncOptions());
-    if (creates.length) created = await actor.createEmbeddedDocuments("Item", creates, syncOptions());
     await actor.update(flagUpdate, syncOptions());
   }
   catch (error) {
-    const createdIds = created.map(item => item.id ?? item._id).filter(Boolean);
-    if (createdIds.length) {
-      try { await actor.deleteEmbeddedDocuments("Item", createdIds, syncOptions()); }
-      catch (rollbackError) { console.error(`${MODULE.ID} | Could not remove incomplete NAS preparations after a failed options save.`, rollbackError); }
-    }
     if (originals.size) {
       try { await actor.updateEmbeddedDocuments("Item", [...originals.values()], syncOptions()); }
       catch (rollbackError) { console.error(`${MODULE.ID} | Could not restore preparation after a failed options save.`, rollbackError); }

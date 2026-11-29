@@ -10,6 +10,7 @@ import {
   setDictionaryPrefixedStrings
 } from "../../utils/itemDictionarySelection.js";
 import { isDurationEligibleForExtendSpell } from "../extendSpell.js";
+import { applySpellPerfectionDcBonus, matchesPerfectedSpell } from "./spellPerfection.js";
 
 const ELDRITCH_RESEARCHER_COMPENDIUM_SOURCE = "Compendium.pf-content.pf-feats.Item.h8G3iCn5v6N4SU0Q";
 const ELDRITCH_RESEARCHER_ENGLISH_NAME = "Eldritch Researcher";
@@ -832,7 +833,7 @@ export async function prepareSpellPerfectionContext(action, context) {
   if (!optionState.enabled) return;
   let selectedSpellMatches = false;
   if (optionState.selectedSpellUuid) {
-    selectedSpellMatches = selectedSpellMatchesAction(action.item, optionState.selectedSpellUuid);
+    selectedSpellMatches = matchesPerfectedSpell(action.item, optionState.selectedSpellUuid);
   } else if (optionState.selectedSpellName) {
     const spellChoices = getEldritchResearcherSpellChoices(actor);
     const selectedChoice = findChoiceByStoredName(spellChoices, optionState.selectedSpellName);
@@ -840,7 +841,7 @@ export async function prepareSpellPerfectionContext(action, context) {
     if (selectedSpellUuid) {
       optionState.selectedSpellUuid = selectedSpellUuid;
       optionState.selectedSpellLabel = selectedChoice?.label ?? optionState.selectedSpellName;
-      selectedSpellMatches = selectedSpellMatchesAction(action.item, selectedSpellUuid);
+      selectedSpellMatches = matchesPerfectedSpell(action.item, selectedSpellUuid);
     }
   }
   if (!selectedSpellMatches) return;
@@ -852,6 +853,7 @@ export async function prepareSpellPerfectionContext(action, context) {
     spellUuid: optionState.selectedSpellUuid,
     spellLabel: optionState.selectedSpellLabel || action?.item?.name || ""
   };
+  applySpellPerfectionDcBonus(action, context);
 }
 
 function sanitizeSpontaneousMetafocusState(rawState) {

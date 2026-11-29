@@ -26,7 +26,6 @@ export class PrototypeBookShell {
     }, options);
     this.root.addEventListener("pointerdown", event => {
       if (event.target.closest?.("[data-proto-action]")?.dataset.protoAction === "dismiss-book") {
-
         event.preventDefault();
         return;
       }
@@ -47,12 +46,13 @@ export class PrototypeBookShell {
       const tray = this.root.querySelector("[data-proto-search-tray]");
       if (!tray?.hidden && !tray?.contains(event.target) && !event.target.closest?.("[data-proto-action='toggle-search']")) this.hideSearch();
     }, options);
-
     this.root.addEventListener("keydown", (event) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       event.preventDefault();
       event.stopPropagation();
-      if (this.app.searchOpen) { this.hideSearch(); this.root.querySelector("[data-proto-action='toggle-search']")?.focus(); }
+      const removal = this.root.querySelector("dialog[data-proto-removal][open]");
+      if (removal) removal.close();
+      else if (this.app.searchOpen) { this.hideSearch(); this.root.querySelector("[data-proto-action='toggle-search']")?.focus(); }
       else if (this.gesture) this._finish();
       else void this.dismiss();
     }, { ...options, capture: true });
@@ -115,7 +115,6 @@ export class PrototypeBookShell {
       const show = open && (node !== tray || this.app.searchOpen) && !(detached && windowHandle);
       node.hidden = !show;
       node.toggleAttribute?.("inert", !show);
-
       if (show) node.style?.removeProperty("display");
       else node.style?.setProperty("display", "none", "important");
     }

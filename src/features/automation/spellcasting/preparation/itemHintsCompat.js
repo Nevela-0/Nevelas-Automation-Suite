@@ -5,7 +5,8 @@ import {
   isGeneratedPreparedSpellItem,
   isSpellbookPreparedItemsManaged
 } from "./preparedItems.js";
-import { isSpellbookPreparedVariantSupportEnabled } from "./settings.js";
+import { isSpellbookPreparationFullModeEnabled, isSpellbookPreparedVariantSupportEnabled } from "./settings.js";
+import { inheritsSpellSpecialization } from "./rollBonusesCompat.js";
 
 const ITEM_HINTS_MODULE_ID = "mkah-pf1-item-hints";
 const SPELL_LEVEL_COUNT = 10;
@@ -85,7 +86,7 @@ export function getGeneratedPreparedSlotMarker(item) {
 }
 
 export function getUntrackedKnownSpellMarker(actor, item) {
-  if (!isSpellbookPreparedVariantSupportEnabled()) return null;
+  if (!isSpellbookPreparationFullModeEnabled()) return null;
   if (item?.type !== "spell" || isGeneratedPreparedSpellItem(item)) return null;
   if (item?.system?.atWill === true) return null;
 
@@ -112,6 +113,11 @@ function itemHintsHandler(_actor, item) {
   if (typeof api?.HintClass?.create !== "function") return [];
 
   const hints = [];
+  if (game.modules.get("ckl-roll-bonuses")?.active && inheritsSpellSpecialization(item)) {
+    hints.push(api.HintClass.create(game.i18n.format("ckl-roll-bonuses.cl-mod", { mod: "+2" }), [], {
+      hint: game.i18n.localize("ckl-roll-bonuses.bonuses.label.spell-specialization")
+    }));
+  }
   const preparedSlotMarker = getGeneratedPreparedSlotMarker(item);
   if (preparedSlotMarker) {
     hints.push(api.HintClass.create(preparedSlotMarker.label, ["nas-prepared-slot"], {

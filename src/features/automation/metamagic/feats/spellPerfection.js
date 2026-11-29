@@ -1,12 +1,12 @@
 import {
   getDictionaryString
 } from "../../utils/itemDictionarySelection.js";
+import { getPreparedSourceSpell } from "../../spellcasting/preparation/preparedItems.js";
+import { refreshSpellSaveDc } from "../../utils/spellActionData.js";
 
-const SPELL_PERFECTION_ID = "spellPerfection";
 const SPELL_PERFECTION_COMPENDIUM_SOURCE = "Compendium.pf-content.pf-feats.Item.b19QTzVuFd0hlmrG";
 const SPELL_PERFECTION_SELECTED_SPELL_NAME_FLAG = "SPSSN";
 const CKL_MODULE_ID = "ckl-roll-bonuses";
-const CKL_ACTION_USE_ALTER_HOOK = `${CKL_MODULE_ID}_actionUseAlterRollData`;
 const DAMAGE_ELEMENT_KEYS = new Set(["acid", "cold", "electric", "fire"]);
 
 let hooksRegistered = false;
@@ -17,21 +17,11 @@ function isFeatSourceItem(item) {
   return subType === "feat";
 }
 
-function extractDocumentIdFromUuid(uuid) {
-  const value = (uuid ?? "").toString().trim();
-  if (!value) return "";
-  const parts = value.split(".");
-  return parts.length ? (parts[parts.length - 1] ?? "") : "";
-}
-
-function selectedSpellMatchesAction(actionItem, selectedSpellUuid) {
-  if (!actionItem || !selectedSpellUuid) return false;
-  const selectedId = extractDocumentIdFromUuid(selectedSpellUuid);
-  const actionUuid = (actionItem?.uuid ?? "").toString().trim();
-  const actionId = (actionItem?.id ?? "").toString().trim();
-  if (actionUuid && actionUuid === selectedSpellUuid) return true;
-  if (selectedId && actionId && actionId === selectedId) return true;
-  return false;
+export function matchesPerfectedSpell(item, selection) {
+  if (!item || !selection) return false;
+  if (selection === item.uuid || selection === item.id) return true;
+  const source = getPreparedSourceSpell(item);
+  return !!source && (selection === source.uuid || selection === source.id);
 }
 
 function normalizeKey(value) {
@@ -58,17 +48,9 @@ function actionMatchesSelectedSpellName(actionItem, selectedSpellName) {
     normalizeKey(actionItem?.name),
     normalizeKey(getBabeleOriginalName(actionItem))
   ].filter(Boolean);
-  return candidates.includes(selected);
-}
-
-function getActiveSpellPerfectionStateFromActionUse(actionUse) {
-  const context = actionUse?.shared?.nasSpellContext;
-  const effect = context?.featEffects?.[SPELL_PERFECTION_ID];
-  if (effect?.active !== true) return null;
-  const selectedSpellUuid = (effect?.spellUuid ?? "").toString().trim();
-  if (!selectedSpellUuid) return null;
-  if (!selectedSpellMatchesAction(actionUse?.item, selectedSpellUuid)) return null;
-  return effect;
+  if (candidates.includes(selected)) return true;
+  const source = getPreparedSourceSpell(actionItem);
+  return !!source && [source.name, getBabeleOriginalName(source)].some(name => normalizeKey(name) === selected);
 }
 
 function getActiveSpellPerfectionStateFromActorAndAction(actor, actionUseLike) {
@@ -302,9 +284,8 @@ function isItemActive(item) {
   return true;
 }
 
-function onCklActionUseAlterRollData(actionUse) {
-  const active = getActiveSpellPerfectionStateFromActionUse(actionUse);
-  if (!active) return;
+export function applySpellPerfectionDcBonus(actionUse, context) {
+  if (!getCklApi()) return;
   if (!actionHasSaveDc(actionUse)) return;
   const shared = actionUse?.shared;
   if (!shared) return;
@@ -317,6 +298,8 @@ function onCklActionUseAlterRollData(actionUse) {
     getElementalSpecificDcBonus(actor, actionUse);
   if (!Number.isFinite(featDcBonus) || featDcBonus === 0) return;
   shared.rollData.dcBonus = Number(shared?.rollData?.dcBonus ?? 0) + featDcBonus;
+  refreshSpellSaveDc(actionUse, context);
+  shared.saveDC = context.save.dc;
   shared.nasSpellPerfectionCklDcDoubled = true;
 }
 
@@ -353,7 +336,6 @@ function onPreAttackRoll(action, _config, _rollData, _rollOptions, parts) {
 export function registerSpellPerfection() {
   if (hooksRegistered) return;
   hooksRegistered = true;
-  Hooks.on(CKL_ACTION_USE_ALTER_HOOK, onCklActionUseAlterRollData);
   Hooks.on("pf1PreActorRollCl", onPreActorRollCl);
   Hooks.on("pf1PreAttackRoll", onPreAttackRoll);
 }

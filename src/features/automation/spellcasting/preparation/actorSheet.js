@@ -337,6 +337,7 @@ function hideManagedSourceSpellItems(actor, root, bookId) {
     }
 
     if (!knownSourceIds.has(normalizeId(item.id))) continue;
+    if (item.system.preparation?.value > 0 || item.system.preparation?.max > 0) continue;
 
     for (const row of findItemSheetRows(body, item.id)) {
       row.classList.add("nas-hidden-known-spell-source");
@@ -387,4 +388,10 @@ export function injectSpellbookPreparationActorSheetControls(app, html) {
 
 export function registerSpellbookPreparationActorSheetHooks() {
   Hooks.on("renderActorSheet", injectSpellbookPreparationActorSheetControls);
+  Hooks.on("nasSpellbookSettingsChanged", key => {
+    if (!["spellbookPreparationMode", "enableMetamagicAutomation", "spellbookShowActorSheetPrepareControl", "spellbookHideSourceSpells"].includes(key)) return;
+    for (const app of Object.values(globalThis.ui?.windows ?? {})) {
+      if (app.rendered && app.actor && app.actor.sheet === app) app.render(false);
+    }
+  });
 }

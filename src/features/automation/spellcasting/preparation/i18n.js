@@ -1,7 +1,8 @@
-export function localizePreparation(key, fallback = key) {
+export function localizePreparation(key, fallback = key, values = {}) {
   const fullKey = `NAS.spellbookPreparation.${key}`;
   const value = game.i18n.localize(fullKey);
-  return value && value !== fullKey ? value : fallback;
+  return (value && value !== fullKey ? value : fallback)
+    .replace(/\{(\w+)\}/g, (match, name) => `${values[name] ?? match}`);
 }
 
 export function spellbookMessageKey(message) {

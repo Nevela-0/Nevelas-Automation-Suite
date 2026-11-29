@@ -2,6 +2,8 @@ import { MODULE } from "../../../../common/module.js";
 import { registerSpellbookPreparationActorSheetHooks } from "./actorSheet.js";
 import { registerSpellbookPreparationItemHintsCompatibility } from "./itemHintsCompat.js";
 import { registerSpellbookPreparationRestHooks } from "./restHooks.js";
+import { registerPreparedRollBonuses } from "./rollBonusesCompat.js";
+import { registerSpellReplacementHooks } from "./replacementHooks.js";
 
 const STYLESHEET_ID = "nas-spellbook-preparation-styles";
 const STYLESHEET_PATH = `modules/${MODULE.ID}/src/templates/css/spellbook-preparation.css`;
@@ -23,6 +25,8 @@ export function registerSpellbookPreparation() {
 
   ensureSpellbookPreparationStyles();
   registerSpellbookPreparationRestHooks();
+  registerSpellReplacementHooks();
+  Hooks.once("ready", registerPreparedRollBonuses);
   registerSpellbookPreparationActorSheetHooks();
   registerSpellbookPreparationItemHintsCompatibility();
 }
